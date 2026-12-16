@@ -2245,11 +2245,16 @@
 
   // 深度偏移：只用于把描边压在自己的面上，以及让本层地板压住下一层刚好顶到
   // 楼板平面的墙顶 / 楼梯最高踏步（同 z 的“打架”）。
-  var GL_FLOOR_BIAS = -0.0080;
-  var GL_LINE_BIAS = -0.0012;
-  var GL_LINE_BASE_BIAS = -0.0100;
+  var GL_FLOOR_BIAS = -0.0006;
+  var GL_LINE_BIAS = -0.0001;
+  var GL_LINE_BASE_BIAS = -0.0008;
+  var GL_WALL_LINE_BIAS = -0.0008;
   // 楼梯面（尤其是最底部踢面）和墙体重合时，让墙稳定地盖在上面，避免深度打架闪烁
-  var GL_STAIR_BIAS = 0.0012;
+  var GL_STAIR_BIAS = 0.0001;
+  // 贴墙 / 贴地的线在几何上退进所属面一点，让深度缓冲按当前视角自然判断遮挡；
+  // 不像以前那样按固定几何关系永久裁掉，绕到另一侧仍会重新显示。
+  var WALL_T_LINE_INSET = 0.02;
+  var FLOOR_LINE_INSET = 0.02;
 
   function init3dGL() {
     glCanvas = $('stage3d');
@@ -2420,6 +2425,33 @@
     }
   }
 
+  // 地板轮廓线向地板内部退一点：贴墙的边会落到墙的内侧，
+  // 从墙外侧看被墙挡住，从室内 / 上方看仍能看到；露出的地板边照常显示。
+  function glAddFloorLines(pass, fc, zlo, zhi) {
+    if (!fc.stroke) return;
+    var sc = glParseColor(fc.stroke);
+    var pts = fc.pts;
+    var n = pts.length;
+    if (n < 3) return;
+    var area = 0;
+    for (var i = 0; i < n; i++) {
+      var p = pts[i], q = pts[(i + 1) % n];
+      area += p[0] * q[1] - q[0] * p[1];
+    }
+    var side = area >= 0 ? 1 : -1;
+    for (var j = 0; j < n; j++) {
+      var a = pts[j], b = pts[(j + 1) % n];
+      var dx = b[0] - a[0], dy = b[1] - a[1];
+      var len = Math.hypot(dx, dy);
+      if (len < 1e-6) continue;
+      var nx = side * (-dy / len), ny = side * (dx / len);
+      var ax = a[0] + nx * FLOOR_LINE_INSET, ay = a[1] + ny * FLOOR_LINE_INSET;
+      var bx = b[0] + nx * FLOOR_LINE_INSET, by = b[1] + ny * FLOOR_LINE_INSET;
+      glPushVertex(pass, glProjectPoint(ax, ay, a[2], zlo, zhi, false, GL_LINE_BASE_BIAS), sc);
+      glPushVertex(pass, glProjectPoint(bx, by, b[2], zlo, zhi, false, GL_LINE_BASE_BIAS), sc);
+    }
+  }
+
   function glDrawPass(pass, mode) {
     if (!pass || !pass.pos.length) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, glPosBuf);
@@ -2494,6 +2526,51 @@
     }
     function wallPoint(g, s, z) {
       return [s * g.ux - g.c * g.uy, s * g.uy + g.c * g.ux, z];
+    }
+    function wallGroupCovers(gr, s, z) {
+      for (var r = 0; r < gr.rects.length; r++) {
+        var rc = gr.rects[r];
+        if (s > rc.s0 + 1e-4 && s < rc.s1 - 1e-4 && z > rc.z0 + 1e-4 && z < rc.z1 - 1e-4) return true;
+      }
+      return false;
+    }
+    // 竖向墙边按高度判断：只有被另一面墙盖住的那一段才是 T 形接合，
+    // 需要把线退进自己墙里；未被盖住的上 / 下段仍画在原位。
+    function wallVerticalRuns(g, s, z1, z2) {
+      var cuts = [z1, z2];
+      var p = wallPoint(g, s, z1);
+      var candidates = [];
+      for (var oi = 0; oi < order.length; oi++) {
+        var h = order[oi];
+        if (h === g || h.planeKey === g.planeKey) continue;
+        if (Math.abs(-h.uy * p[0] + h.ux * p[1] - h.c) > 0.02) continue;
+        var hs = h.ux * p[0] + h.uy * p[1];
+        candidates.push({ h: h, hs: hs });
+        for (var ri = 0; ri < h.rects.length; ri++) {
+          var rc = h.rects[ri];
+          if (rc.z0 > z1 + 1e-4 && rc.z0 < z2 - 1e-4) cuts.push(rc.z0);
+          if (rc.z1 > z1 + 1e-4 && rc.z1 < z2 - 1e-4) cuts.push(rc.z1);
+        }
+      }
+      cuts = sortedUnique(cuts);
+      var runs = [];
+      for (var ci = 0; ci < cuts.length - 1; ci++) {
+        var a = cuts[ci], b = cuts[ci + 1];
+        if (b - a < 1e-5) continue;
+        var mid = (a + b) / 2;
+        var buried = false;
+        for (var hi = 0; hi < candidates.length; hi++) {
+          var cand = candidates[hi];
+          if (wallGroupCovers(cand.h, cand.hs - 0.02, mid) && wallGroupCovers(cand.h, cand.hs + 0.02, mid)) {
+            buried = true;
+            break;
+          }
+        }
+        var last = runs[runs.length - 1];
+        if (last && last.buried === buried && Math.abs(last.z1 - a) < 1e-4) last.z1 = b;
+        else runs.push({ z0: a, z1: b, buried: buried });
+      }
+      return runs;
     }
 
     var lines = [];
@@ -2612,9 +2689,13 @@
             vi++;
           }
           var sV = ss[ik];
-          lines.push({
-            a: wallPoint(g, sV, zs[startV]), b: wallPoint(g, sV, zs[vi]),
-            aBase: zIsBase(zs[startV]), bBase: zIsBase(zs[vi])
+          var runs = wallVerticalRuns(g, sV, zs[startV], zs[vi]);
+          runs.forEach(function (run) {
+            var sDraw = run.buried ? sV + (rightV ? WALL_T_LINE_INSET : -WALL_T_LINE_INSET) : sV;
+            lines.push({
+              a: wallPoint(g, sDraw, run.z0), b: wallPoint(g, sDraw, run.z1),
+              aBase: zIsBase(run.z0), bBase: zIsBase(run.z1)
+            });
           });
         }
       }
@@ -2628,6 +2709,7 @@
     var faces = [];
     var wallQuads = [];
     var openingQuads = [];
+    var arcWallLines = [];
     function add(pts, fill, stroke, kind, baseZ) {
       if (!pts || pts.length < 3) return;
       var d = 0;
@@ -2659,13 +2741,114 @@
         }
         var pts = rotatedPoints(s);
         if (!pts.length) return;
+        var arcFlags = null;
+        if (s.type === 'circle') {
+          arcFlags = pts.map(function () { return true; });
+        } else if (s.arcMask && s.arcMask.length === pts.length) {
+          var hasArc = false;
+          for (var ai = 0; ai < pts.length; ai++) if (s.arcMask[ai]) { hasArc = true; break; }
+          if (hasArc) arcFlags = s.arcMask.map(function (v) { return !!v; });
+        }
         var h = wallHeight(f, s);
         add(pts.map(function (p) { return [p[0], p[1], z0]; }), rgba(col.hex, 1), 'rgba(58,56,48,0.35)', 'floor', z0);
         if (s.walls && state.showWalls && h > 0) {
           var edgeStroke = (s.type === 'circle') ? null : 'rgba(110,107,96,0.5)';
           for (var i = 0; i < pts.length; i++) {
             var a = pts[i], b = pts[(i + 1) % pts.length];
-            wallQuads.push({ ax: a[0], ay: a[1], bx: b[0], by: b[1], z0: z0, h: h, stroke: edgeStroke });
+            var isArc = !!(arcFlags && arcFlags[i]);
+            wallQuads.push({
+              ax: a[0], ay: a[1], bx: b[0], by: b[1], z0: z0, h: h,
+              stroke: isArc ? null : edgeStroke
+            });
+          }
+          if (arcFlags) {
+            var zTop = z0 + h;
+            var addArcLine = function (ax, ay, az, bx, by, bz) {
+              arcWallLines.push({ a: [ax, ay, az], b: [bx, by, bz] });
+            };
+            var iArc;
+            for (iArc = 0; iArc < pts.length; iArc++) {
+              if (!arcFlags[iArc]) continue;
+              var ap = pts[iArc], bp = pts[(iArc + 1) % pts.length];
+              if (!s.cap) addArcLine(ap[0], ap[1], zTop, bp[0], bp[1], zTop);
+              addArcLine(ap[0], ap[1], z0, bp[0], bp[1], z0);
+            }
+            var screenX = function (p) {
+              var r = rotatePlan(p[0], p[1]);
+              return r[0] - r[1];
+            };
+            var addArcVertical = function (p) {
+              addArcLine(p[0], p[1], z0, p[0], p[1], zTop);
+            };
+            var allArc = true;
+            for (iArc = 0; iArc < pts.length; iArc++) {
+              if (!arcFlags[iArc]) { allArc = false; break; }
+            }
+            if (allArc) {
+              var startIdx = 0, foundBreak = false;
+              for (iArc = 0; iArc < pts.length; iArc++) {
+                if (Math.abs(screenX(pts[iArc]) - screenX(pts[(iArc + pts.length - 1) % pts.length])) > 1e-6) {
+                  startIdx = iArc;
+                  foundBreak = true;
+                  break;
+                }
+              }
+              if (foundBreak) {
+                var orderedPts = [], orderedX = [];
+                for (iArc = 0; iArc < pts.length; iArc++) {
+                  var oi = (startIdx + iArc) % pts.length;
+                  orderedPts.push(pts[oi]);
+                  orderedX.push(screenX(pts[oi]));
+                }
+                var closedRuns = [];
+                for (var ci = 0; ci < orderedX.length;) {
+                  var cj = ci;
+                  while (cj + 1 < orderedX.length && Math.abs(orderedX[cj + 1] - orderedX[ci]) <= 1e-6) cj++;
+                  closedRuns.push({ s: ci, e: cj, v: orderedX[ci] });
+                  ci = cj + 1;
+                }
+                if (closedRuns.length >= 3) {
+                  for (var cr = 0; cr < closedRuns.length; cr++) {
+                    var cg = closedRuns[cr];
+                    var pg = closedRuns[(cr + closedRuns.length - 1) % closedRuns.length];
+                    var ng = closedRuns[(cr + 1) % closedRuns.length];
+                    if ((cg.v < pg.v - 1e-7 && cg.v < ng.v - 1e-7) ||
+                        (cg.v > pg.v + 1e-7 && cg.v > ng.v + 1e-7)) {
+                      var cmid = Math.floor((cg.s + cg.e) / 2);
+                      addArcVertical(orderedPts[cmid]);
+                    }
+                  }
+                }
+              }
+            } else {
+              for (var startArc = 0; startArc < pts.length; startArc++) {
+                if (!arcFlags[startArc] || arcFlags[(startArc + pts.length - 1) % pts.length]) continue;
+                var run = [pts[startArc]];
+                var edgeI = startArc;
+                while (arcFlags[edgeI]) {
+                  var nextEdge = (edgeI + 1) % pts.length;
+                  run.push(pts[nextEdge]);
+                  edgeI = nextEdge;
+                }
+                var runVals = run.map(screenX);
+                var flatRuns = [];
+                for (var vi = 0; vi < runVals.length;) {
+                  var vj = vi;
+                  while (vj + 1 < runVals.length && Math.abs(runVals[vj + 1] - runVals[vi]) <= 1e-6) vj++;
+                  flatRuns.push({ s: vi, e: vj, v: runVals[vi] });
+                  vi = vj + 1;
+                }
+                for (var fi = 1; fi < flatRuns.length - 1; fi++) {
+                  var fr = flatRuns[fi];
+                  if (fr.s === 0 || fr.e === runVals.length - 1) continue;
+                  var fp = flatRuns[fi - 1].v, fn = flatRuns[fi + 1].v;
+                  if ((fr.v < fp - 1e-7 && fr.v < fn - 1e-7) || (fr.v > fp + 1e-7 && fr.v > fn + 1e-7)) {
+                    var midr = Math.floor((fr.s + fr.e) / 2);
+                    if (midr > 0 && midr < run.length - 1) addArcVertical(run[midr]);
+                  }
+                }
+              }
+            }
           }
         }
         if (s.cap) {
@@ -2702,7 +2885,7 @@
       });
     });
     var wallLines = buildMergedWallGeometry(wallQuads, add, openingQuads);
-    return { faces: faces, list: list, wallLines: wallLines };
+    return { faces: faces, list: list, wallLines: wallLines, arcWallLines: arcWallLines };
   }
 
   function glGroundBounds(list) {
@@ -2800,13 +2983,18 @@
     lineFaces.sort(function (a, b) { return a.d - b.d; });
     stairsFaces.forEach(function (fc) { glAddFaceTriangles(stairsPass, fc, glParseColor(fc.fill), lo, hi, false, GL_STAIR_BIAS); });
     wallFaces.forEach(function (fc) { glAddFaceTriangles(wallPass, fc, glParseColor(fc.fill), lo, hi, false); });
-    lineFaces.forEach(function (fc) { glAddFaceLines(linePass, fc, lo, hi, false); });
+    lineFaces.forEach(function (fc) {
+      if (fc.kind === 'floor') glAddFloorLines(linePass, fc, lo, hi);
+      else glAddFaceLines(linePass, fc, lo, hi, false);
+    });
     var wallLineColor = glParseColor('rgba(110,107,96,0.5)');
     data.wallLines.forEach(function (seg) {
-      var ba = seg.aBase ? GL_LINE_BASE_BIAS : GL_LINE_BIAS;
-      var bb = seg.bBase ? GL_LINE_BASE_BIAS : GL_LINE_BIAS;
-      glPushVertex(linePass, glProjectPoint(seg.a[0], seg.a[1], seg.a[2], lo, hi, false, ba), wallLineColor);
-      glPushVertex(linePass, glProjectPoint(seg.b[0], seg.b[1], seg.b[2], lo, hi, false, bb), wallLineColor);
+      glPushVertex(linePass, glProjectPoint(seg.a[0], seg.a[1], seg.a[2], lo, hi, false, GL_WALL_LINE_BIAS), wallLineColor);
+      glPushVertex(linePass, glProjectPoint(seg.b[0], seg.b[1], seg.b[2], lo, hi, false, GL_WALL_LINE_BIAS), wallLineColor);
+    });
+    data.arcWallLines.forEach(function (seg) {
+      glPushVertex(linePass, glProjectPoint(seg.a[0], seg.a[1], seg.a[2], lo, hi, false, GL_WALL_LINE_BIAS), wallLineColor);
+      glPushVertex(linePass, glProjectPoint(seg.b[0], seg.b[1], seg.b[2], lo, hi, false, GL_WALL_LINE_BIAS), wallLineColor);
     });
     arrowFaces.forEach(function (fc) {
       glAddFaceTriangles(arrowFill, fc, glParseColor(fc.fill), 0, 1, true);
