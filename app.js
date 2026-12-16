@@ -68,6 +68,7 @@
     currentFloorId: null,
     markerKind: 'spawn',
     showMarkers: true,
+    showArrows: true,
     draft: null,
     poly: null,
     marquee: null,
@@ -1046,6 +1047,7 @@
   }
 
   function drawShape2d(s, alpha, ghost) {
+    if (s.type === 'arrow' && !state.showArrows) return;
     if (isOpening(s)) { drawOpening2d(s, alpha, ghost); return; }
     if (s.type === 'marker') {
       if (!state.showMarkers) return;
@@ -1802,8 +1804,13 @@
       f.shapes.forEach(function (s) {
         if (s.hidden) return;
         if (s.type === 'marker') return;
+        if (s.type === 'arrow' && !state.showArrows) return;
         if (isOpening(s)) return;
-        if (s.type === 'arrow') { arrows.push({ s: s, z0: z0, floorId: f.id }); return; }
+        if (s.type === 'arrow') {
+          if (!state.showArrows) return;
+          arrows.push({ s: s, z0: z0, floorId: f.id });
+          return;
+        }
 
         var col = colorOf(s.colorId);
         if (s.type === 'stairs') {
@@ -2193,6 +2200,7 @@
   }
 
   function drawArrow3d(s, z0, fade) {
+    if (!state.showArrows) return;
     if (fade == null) fade = 1;
     var col = colorOf(s.colorId);
     quadAt(arrowPolygon(s), z0 + 0.04, rgba(col.hex, 0.42 * fade), tintRgba(col.hex, 0.62, fade));
@@ -2634,6 +2642,7 @@
       f.shapes.forEach(function (s) {
         if (s.hidden) return;
         if (s.type === 'marker') return;
+        if (s.type === 'arrow' && !state.showArrows) return;
         if (isOpening(s)) return;
         var col = colorOf(s.colorId);
         if (s.type === 'arrow') {
@@ -2894,6 +2903,7 @@
       f.shapes.forEach(function (s) {
         if (s.hidden) return;
         if (s.type === 'marker' && !state.showMarkers) return;
+        if (s.type === 'arrow' && !state.showArrows) return;
         shapePoints(s).forEach(function (p) {
           push(p[0], p[1], z0);
           if (state.view === '3d') push(p[0], p[1], z0 + f.height);
@@ -2963,6 +2973,7 @@
         var s = f.shapes[i];
         if (s.hidden || shapeLayer(s) !== layer) continue;
         if (s.type === 'marker' && !state.showMarkers) continue;
+        if (s.type === 'arrow' && !state.showArrows) continue;
         if (isOpening(s) && !state.showWalls) continue;
         if (hitShapeAt(s, w, px, py)) return s;
       }
@@ -3163,9 +3174,11 @@
       imgBlock +
       '<div class="layers-bottom">' +
         (hiddenCount ? '<div class="hidden-hint">有 ' + hiddenCount + ' 个图形被隐藏<button id="showAll">全部显示</button></div>' : '') +
-        '<label class="check"><input type="checkbox" id="wallsToggle"' + (state.showWalls ? ' checked' : '') + '> <span>显示墙体</span></label>' +
         '<label class="check"><input type="checkbox" id="gridToggle"' + (state.grid ? ' checked' : '') + '> <span>显示网格线</span></label>' +
         '<label class="check"><input type="checkbox" id="dimsToggle"' + (state.showDims ? ' checked' : '') + '> <span>显示尺寸标注</span></label>' +
+        '<div class="divider"></div>' +
+        '<label class="check"><input type="checkbox" id="wallsToggle"' + (state.showWalls ? ' checked' : '') + '> <span>显示墙体</span></label>' +
+        '<label class="check"><input type="checkbox" id="arrowsToggle"' + (state.showArrows ? ' checked' : '') + '> <span>显示箭头</span></label>' +
         '<label class="check"><input type="checkbox" id="markersToggle"' + (state.showMarkers ? ' checked' : '') + '> <span>显示标记点位</span></label>' +
       '</div>';
   }
@@ -3802,10 +3815,11 @@
           var dvx = -rdx / 2, dvy = -rdy / 2;
           var nw = Math.abs(dvx) * 2, nh = Math.abs(dvy) * 2;
           nw = Math.max(0.2, nw); nh = Math.max(0.2, nh);
-          if (e.shiftKey) {
-            // 等比：两边取同样的长度，并同步回 dvx/dvy，否则中心会算错 → 图形乱跑
-            var sq = Math.max(nw, nh);
-            nw = sq; nh = sq;
+          if (e.shiftKey && d.w0 > 0 && d.h0 > 0) {
+            // 等比：按图形创建时的长宽比缩放，并同步回 dvx/dvy，否则中心会算错 → 图形乱跑
+            var sf = Math.max(nw / d.w0, nh / d.h0);
+            sf = Math.max(sf, Math.max(0.2 / d.w0, 0.2 / d.h0));
+            nw = d.w0 * sf; nh = d.h0 * sf;
             dvx = (dvx >= 0 ? 1 : -1) * nw / 2;
             dvy = (dvy >= 0 ? 1 : -1) * nh / 2;
           }
@@ -4105,6 +4119,7 @@
     var hits = f.shapes.filter(function (s) {
       if (s.hidden) return false;
       if (s.type === 'marker' && !state.showMarkers) return false;
+      if (s.type === 'arrow' && !state.showArrows) return false;
       if (isOpening(s) && !state.showWalls) return false;
       var b = shapeBBox(s);
       return b.x < x1 && b.x + b.w > x0 && b.y < y1 && b.y + b.h > y0;
@@ -4380,6 +4395,7 @@
     var corners = [[bb.x, bb.y], [bb.x + bb.w, bb.y], [bb.x + bb.w, bb.y + bb.h], [bb.x, bb.y + bb.h]];
     state.drag = {
       mode: 'resize', shape: s,
+      w0: s.w, h0: s.h,
       anchorLocal: corners[(hd.corner + 2) % 4],
       anchorWorld: rotPt(s, corners[(hd.corner + 2) % 4]),
       before: snapshot(), moved: false
@@ -4397,6 +4413,7 @@
           var s = f.shapes[i];
           if (s.hidden || shapeLayer(s) !== layer) continue;
           if (s.type === 'marker' && !state.showMarkers) continue;
+          if (s.type === 'arrow' && !state.showArrows) continue;
           if (isOpening(s) && !state.showWalls) continue;
           if (hitShapeAt(s, w, mx, my)) hits.push({ shape: s, floor: f });
         }
@@ -4758,6 +4775,18 @@
       if (t.id === 'wallsToggle') { state.showWalls = t.checked; render(); return; }
       if (t.id === 'gridToggle') { state.grid = t.checked; render(); return; }
       if (t.id === 'dimsToggle') { state.showDims = t.checked; render(); return; }
+      if (t.id === 'arrowsToggle') {
+        state.showArrows = t.checked;
+        if (!state.showArrows) {
+          state.selectedIds = state.selectedIds.filter(function (id) {
+            var s = findShape(id);
+            return !(s && s.type === 'arrow');
+          });
+          renderProps();
+        }
+        render();
+        return;
+      }
       if (t.id === 'markersToggle') {
         state.showMarkers = t.checked;
         if (!state.showMarkers) {
