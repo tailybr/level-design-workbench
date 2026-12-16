@@ -3161,7 +3161,6 @@
       '<div class="divider"></div>' +
       rows +
       imgBlock +
-      '<button class="add-floor" id="addFloor">＋ 新增楼层</button>' +
       '<div class="layers-bottom">' +
         (hiddenCount ? '<div class="hidden-hint">有 ' + hiddenCount + ' 个图形被隐藏<button id="showAll">全部显示</button></div>' : '') +
         '<label class="check"><input type="checkbox" id="wallsToggle"' + (state.showWalls ? ' checked' : '') + '> <span>显示墙体</span></label>' +
@@ -3248,15 +3247,20 @@
       '</div>';
 
     var aboveFloors = [];
-    if (f) aboveFloors = state.project.floors.slice(floorIndexOf(f) + 1);
+    var hasAbove = false;
+    if (f) {
+      var allAbove = state.project.floors.slice(floorIndexOf(f) + 1);
+      hasAbove = allAbove.length > 0;
+      aboveFloors = allAbove.slice(1);
+    }
     var bases = floorBaseZ();
-    var wallSelect = (isArrow || isStairs || !s.walls || !aboveFloors.length) ? '' :
+    var wallSelect = (isArrow || isStairs || !s.walls || !hasAbove) ? '' :
       '<div class="wall-sub">' +
         '<select class="field" data-prop="wallTo">' +
           '<option value="">到上一层</option>' +
           aboveFloors.map(function (x) {
             return '<option value="' + x.id + '"' + (s.wallTo === x.id ? ' selected' : '') + '>连到 ' +
-              x.name + '（' + (bases[x.id] - bases[f.id]) + ' m）</option>';
+              x.name + '（墙高' + (bases[x.id] - bases[f.id]) + 'm）</option>';
           }).join('') +
         '</select>' +
       '</div>';
@@ -3391,9 +3395,32 @@
     });
     var allWalls = wallCapable.length ? wallCapable.every(function (x) { return x.walls; }) : false;
     var someWalls = wallCapable.length ? wallCapable.some(function (x) { return x.walls; }) : false;
+    var aboveFloors = [];
+    var hasAbove = false;
+    if (f) {
+      var allAbove = state.project.floors.slice(floorIndexOf(f) + 1);
+      hasAbove = allAbove.length > 0;
+      aboveFloors = allAbove.slice(1);
+    }
+    var bases = floorBaseZ();
+    var sameWallTo = wallCapable.length ? wallCapable.every(function (x) {
+      return (x.wallTo || '') === (wallCapable[0].wallTo || '');
+    }) : false;
+    var wallSelectMulti = (wallCapable.length && allWalls && hasAbove) ?
+      '<div class="wall-sub">' +
+        '<select class="field" data-prop="wallTo">' +
+          '<option value="">到上一层</option>' +
+          aboveFloors.map(function (x) {
+            return '<option value="' + x.id + '"' +
+              (sameWallTo && wallCapable[0].wallTo === x.id ? ' selected' : '') +
+              '>连到 ' + x.name + '（墙高' + (bases[x.id] - bases[f.id]) + 'm）</option>';
+          }).join('') +
+        '</select>' +
+      '</div>' : '';
     var checkItems = '';
     if (wallCapable.length) {
       checkItems += '<label class="check"><input type="checkbox" data-prop="walls"' + (allWalls ? ' checked' : '') + '> <span>批量生成墙体</span></label>';
+      checkItems += wallSelectMulti;
     }
     if (!hasMarkers) {
       checkItems += '<label class="check"><input type="checkbox" data-prop="hidden"' +
@@ -3963,6 +3990,12 @@
     return 'explore';
   }
 
+  function autoShowPropsAfterDraw(type) {
+    if (type !== 'rect' && type !== 'circle' && type !== 'polygon' && type !== 'stairs' && type !== 'arrow') return;
+    var active = document.querySelector('.tab.is-active');
+    if (active && active.getAttribute('data-tab') === 'layers') switchTab('props');
+  }
+
   function finishDraw() {
     var d = state.draft;
     state.draft = null;
@@ -3986,6 +4019,7 @@
     commitUndo(d.before);
     state.selectedIds = [s.id];
     state.selectedImageId = null;
+    autoShowPropsAfterDraw(s.type);
     afterChange();
   }
 
@@ -4436,6 +4470,7 @@
     commitUndo(p.before);
     state.selectedIds = [s.id];
     state.selectedImageId = null;
+    autoShowPropsAfterDraw('polygon');
     afterChange();
   }
 
@@ -4555,7 +4590,7 @@
       }
     }
     if (state.view === '3d') {
-      hint.textContent = '3D 预览 · 按住右键拖动旋转';
+      hint.textContent = '按住右键拖动旋转';
       hint.classList.remove('is-alt');
       return;
     }
@@ -4665,7 +4700,6 @@
       var btn = e.target.closest('button');
       var row = e.target.closest('.floor-row');
       if (!row) {
-        if (e.target.id === 'addFloor') addFloor();
         if (e.target.id === 'showAll') showAllShapes();
         return;
       }
@@ -4894,7 +4928,9 @@
       }
       if (prop === 'wallTo') {
         pushUndo();
-        list.forEach(function (s) { s.wallTo = t.value || null; });
+        list.forEach(function (s) {
+          if (s.type === 'rect' || s.type === 'circle' || s.type === 'polygon') s.wallTo = t.value || null;
+        });
         render();
         markDirty();
         return;
@@ -5096,20 +5132,6 @@
 
   function renumberFloors() {
     state.project.floors.forEach(function (f, i) { f.name = (i + 1) + 'F'; });
-  }
-
-  function addFloor() {
-    pushUndo();
-    var f = { id: uid('f'), name: '', height: 6, visible: true, shapes: [] };
-    state.project.floors.push(f);
-    renumberFloors();
-    state.currentFloorId = f.id;
-    state.selectedIds = [];
-    state.selectedImageId = null;
-    pivotCache = null;
-    syncFloorButton();
-    afterChange();
-    showToast('已新增 ' + f.name);
   }
 
   function insertFloorAbove(id) {
