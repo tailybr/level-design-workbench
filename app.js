@@ -5171,7 +5171,6 @@
         });
         state.project.floors.forEach(renumberAutoMarkers);
         state.currentFloorId = target.id;
-        state.selectedIds = [];
         syncFloorButton();
         afterChange();
       }
